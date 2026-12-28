@@ -1,0 +1,26 @@
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #0b0c0e; color: #e8e8e6; font: 16px/1.6 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+main { max-width: 720px; margin: 0 auto; padding: clamp(24px, 6vw, 64px) 20px; }
+h1 { font-size: clamp(2rem, 8vw, 3.2rem); letter-spacing: -0.03em; margin: 0 0 8px; }
+.tagline { color: #9a9a94; margin: 0 0 28px; }
+form { display: flex; gap: 10px; flex-wrap: wrap; }
+input { flex: 1 1 260px; padding: 12px 14px; background: #14161a; border: 1px solid #2c2f36; border-radius: 8px; color: inherit; font: inherit; }
+button { padding: 12px 18px; border-radius: 8px; border: 1px solid #2c2f36; background: #1a1d22; color: inherit; font: inherit; cursor: pointer; }
+button[type="submit"] { background: #e8e8e6; color: #0b0c0e; font-weight: 700; }
+.samples { margin: 14px 0 0; color: #9a9a94; }
+.sample { padding: 4px 10px; font-size: 13px; }
+.error { color: #ff8b7b; }
+.report { margin-top: 28px; border: 1px solid #2c2f36; border-radius: 10px; padding: 18px; }
+.scoreline { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+.grade { font-size: 3rem; font-weight: 800; }
+.score { font-size: 1.4rem; color: #9a9a94; }
+.url, .meta { color: #9a9a94; word-break: break-all; }
+.report ul { list-style: none; margin: 0; padding: 0; }
+.report li { display: flex; flex-direction: column; padding: 9px 0; border-top: 1px solid #1d2025; }
+.report li.pass .mark { color: #7ee2a8; }
+.report li.fail .mark { color: #ff8b7b; }
+.mark { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; }
+.label em { color: #9a9a94; font-style: normal; margin-left: 6px; }
+.hint { color: #9a9a94; font-size: 14px; margin-top: 2px; }
+footer { margin-top: 40px; color: #6f6f6a; font-size: 13px; }
