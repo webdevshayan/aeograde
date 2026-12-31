@@ -1,9 +1,9 @@
-export type CheckStatus = "pass" | "fail";
-export interface Check { key: string; label: string; status: CheckStatus; points: number; max: number; hint?: string }
-export interface Report { url: string; score: number; grade: string; checks: Check[]; fetched: { status: number; ms: number } }
+// aeograde core: fetching + per-page HTML extraction.
+// Hand-rolled on the platform fetch — zero npm dependencies.
 
-const AI_BOTS = /(GPTBot|ClaudeBot|Claude-Web|anthropic-ai|PerplexityBot|Google-Extended|CCBot|Applebot-Extended|Bytespider)/i;
+const UA = "aeograde/0.1 (+https://github.com/webdevshayan/aeograde)";
 
+/** Kept from v0.1 — SSRF guard against private/internal hosts. */
 export function blockPrivateHost(host: string): boolean {
   const h = host.toLowerCase();
   if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".internal") || h.endsWith(".local")) return true;
@@ -18,84 +18,410 @@ export function blockPrivateHost(host: string): boolean {
   return false;
 }
 
-export function parseHtml(html: string) {
-  const title = html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1]?.trim() ?? "";
-  const metaRe = /<meta[^>]+name=["']description["'][^>]*content=["']([^"']*)["']/i;
-  const metaRe2 = /<meta[^>]+content=["']([^"']*)["'][^>]*name=["']description["']/i;
-  const description = (html.match(metaRe)?.[1] ?? html.match(metaRe2)?.[1] ?? "").trim();
-  const canonical = /<link[^>]+rel=["']canonical["']/i.test(html);
-  const og = /<meta[^>]+property=["']og:(title|description)["']/i.test(html);
-  const h1 = /<h1[\s>]/i.test(html);
-  const tel = /href=["']tel:/i.test(html);
-  const mailto = /href=["']mailto:/i.test(html);
-  const body = html.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  const textLen = body.trim().length;
-  const prices = (body.match(/[$£€]\s?\d[\d,.]*/g) ?? []).length;
-  const ldTypes: string[] = [];
-  const ldRe = /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
-  for (const m of html.matchAll(ldRe)) {
-    try {
-      const parsed: unknown = JSON.parse(m[1]);
-      const collect = (node: unknown): void => {
-        if (Array.isArray(node)) { node.forEach(collect); return; }
-        if (node && typeof node === "object") {
-          const t = (node as Record<string, unknown>)["@type"];
-          if (typeof t === "string") ldTypes.push(t);
-          else if (Array.isArray(t)) ldTypes.push(...(t as string[]));
-          const g = (node as Record<string, unknown>)["@graph"];
-          if (g) collect(g);
-        }
-      };
-      collect(parsed);
-    } catch { /* ignore malformed */ }
-  }
-  return { title, description, canonical, og, h1, tel, mailto, textLen, prices, ldTypes };
+export interface RedirectHop { url: string; status: number }
+
+export interface FetchResult {
+  ok: boolean;
+  error?: string;
+  requestedUrl: string;
+  finalUrl: string;
+  status: number;
+  /** total wall time including redirect hops — labeled a heuristic */
+  ms: number;
+  /** received bytes (>= maxBytes when truncated) */
+  bytes: number;
+  truncated: boolean;
+  contentType: string;
+  headers: Record<string, string>;
+  redirects: RedirectHop[];
+  loop: boolean;
+  text: string;
 }
 
-export function score(url: string, httpStatus: number, ms: number, homepage: string, robots: string, llms: string, sitemap: string): Report {
-  const p = parseHtml(homepage);
-  const checks: Check[] = [];
-  const add = (key: string, label: string, ok: boolean, max: number, hint: string, points?: number) =>
-    checks.push({ key, label, status: ok ? "pass" : "fail", points: ok ? (points ?? max) : 0, max, hint: ok ? undefined : hint });
-  add("llms", "llms.txt exists and is non-empty", llms.trim().length > 0, 15, "Serve an /llms.txt describing your business, prices, hours and citation policy.");
-  add("robots_ai", "robots.txt allows AI crawlers", robots.length > 0 && AI_BOTS.test(robots) && !/(GPTBot|ClaudeBot|PerplexityBot|CCBot):\s*Disallow:\s*\/\s*$/im.test(robots), 10, "Add explicit Allow (or remove Disallow) rules for GPTBot, ClaudeBot, PerplexityBot and friends.");
-  add("sitemap", "sitemap.xml present", sitemap.includes("<urlset") || sitemap.includes("<sitemapindex"), 5, "Publish a /sitemap.xml and reference it from robots.txt.");
-  const usefulTypes = p.ldTypes.filter(t => /Organization|LocalBusiness|Dentist|MedicalClinic|FAQPage|BreadcrumbList|Service|Product|WebSite/i.test(t));
-  add("jsonld", "JSON-LD structured data present", p.ldTypes.length > 0, 10, "Add a JSON-LD @graph (Organization, FAQPage, BreadcrumbList).");
-  add("jsonld_types", "Useful schema types found", usefulTypes.length > 0, 5, "Include Organization/LocalBusiness, FAQPage and BreadcrumbList for citation-worthy answers.", usefulTypes.length > 0 ? 5 : 0);
-  add("title", "<title> present", p.title.length > 0, 5, "Every page needs a unique, descriptive title.");
-  add("description", "meta description present", p.description.length > 0, 5, "Write a 120-160 char description that directly answers what you do.");
-  add("canonical", "canonical URL declared", p.canonical, 5, "Add <link rel=\"canonical\"> to prevent duplicate-version confusion.");
-  add("og", "OpenGraph tags present", p.og, 5, "Add og:title / og:description so link previews carry your answer.");
-  add("h1", "h1 heading present", p.h1, 5, "One clear h1 that states the core answer.");
-  add("contact", "machine-readable contact (tel:/mailto:)", p.tel || p.mailto, 5, "Use tel: and mailto: links so contact info is extractable.");
-  add("prices", "visible prices in content", p.prices > 0, 5, "Show real prices in text — answer engines cite pages with concrete numbers.");
-  add("ssr", "server-rendered content", p.textLen > 500, 10, "Content must be in the HTML. A JS-only shell is invisible to many crawlers.");
-  add("reachable", "page reachable over HTTPS", httpStatus >= 200 && httpStatus < 400, 15, "The URL must return 200 over HTTPS.");
-  const max = checks.reduce((s, c) => s + c.max, 0);
-  const score = Math.round((checks.reduce((s, c) => s + c.points, 0) / max) * 100);
-  const grade = score >= 90 ? "A" : score >= 75 ? "B" : score >= 60 ? "C" : score >= 40 ? "D" : "F";
-  return { url, score, grade, checks, fetched: { status: httpStatus, ms } };
+export interface FetchOptions {
+  /** per-request timeout, default 10 s */
+  timeoutMs?: number;
+  /** per-response byte cap, default 2 MB */
+  maxBytes?: number;
+  /** redirects followed; 0 = probe (return the 3xx itself), default 10 */
+  maxRedirects?: number;
+  /** false = status/headers only, body is discarded */
+  readBody?: boolean;
 }
 
-export async function fetchText(url: string, timeoutMs = 10000, maxBytes = 2_000_000): Promise<{ status: number; text: string; ms: number }> {
+/** Fetch a URL, following redirects manually so every hop is visible and
+ *  blockPrivateHost is enforced on each redirect target (SSRF guard). */
+export async function fetchText(url: string, opts: FetchOptions = {}): Promise<FetchResult> {
+  const { timeoutMs = 10_000, maxBytes = 2_000_000, maxRedirects = 10, readBody = true } = opts;
   const started = Date.now();
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { signal: ac.signal, redirect: "follow", headers: { "user-agent": "aeograde/0.1 (+https://github.com/webdevshayan/aeograde)" } });
+  const redirects: RedirectHop[] = [];
+  const seen = new Set<string>();
+  let current = url;
+
+  const base = (error: string): FetchResult => ({
+    ok: false, error, requestedUrl: url, finalUrl: current, status: 0, ms: Date.now() - started,
+    bytes: 0, truncated: false, contentType: "", headers: {}, redirects, loop: false, text: "",
+  });
+
+  while (true) {
+    if (Date.now() - started > 30_000) return base("Fetch exceeded its total 30 s budget (redirect chain too slow)");
+    let u: URL;
+    try { u = new URL(current); } catch { return base("Invalid URL"); }
+    if (u.protocol !== "https:" && u.protocol !== "http:") return base("Unsupported protocol");
+    if (blockPrivateHost(u.hostname)) {
+      const initial = redirects.length === 0;
+      return base(initial ? "Private or internal hosts are not graded." : "Redirect to a private or internal host was blocked.");
+    }
+
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    let res: Response;
+    try {
+      res = await fetch(u, {
+        redirect: "manual",
+        signal: ac.signal,
+        headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8" },
+      });
+    } catch (e) {
+      clearTimeout(timer);
+      const msg = e instanceof Error && e.name === "AbortError" ? `timed out after ${Math.round(timeoutMs / 1000)}s` : "could not connect";
+      return base(msg);
+    }
+    clearTimeout(timer);
+
+    const headers: Record<string, string> = {};
+    res.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
+    const location = res.headers.get("location");
+
+    if (res.status >= 300 && res.status < 400 && location) {
+      // redirect budget exhausted or probe mode → hand back the 3xx itself
+      if (redirects.length >= maxRedirects) {
+        return { ok: true, error: "Stopped after following the redirect budget", requestedUrl: url, finalUrl: current,
+          status: res.status, ms: Date.now() - started, bytes: 0, truncated: false,
+          contentType: res.headers.get("content-type") ?? "", headers, redirects, loop: false, text: "" };
+      }
+      let next: URL;
+      try { next = new URL(location, u); } catch { return base("Bad redirect target"); }
+      if (next.protocol !== "https:" && next.protocol !== "http:") return base("Redirect to a non-HTTP protocol was blocked");
+      if (seen.has(next.toString())) {
+        return { ok: true, requestedUrl: url, finalUrl: current, status: res.status, ms: Date.now() - started,
+          bytes: 0, truncated: false, contentType: res.headers.get("content-type") ?? "", headers, redirects, loop: true, text: "" };
+      }
+      redirects.push({ url: current, status: res.status });
+      seen.add(current);
+      current = next.toString();
+      continue;
+    }
+
+    // final response — read the body up to the byte cap
     let text = "";
-    if (res.body) {
+    let bytes = 0;
+    let truncated = false;
+    if (readBody && res.body) {
       const reader = res.body.getReader();
       const dec = new TextDecoder();
-      let total = 0, done = false;
-      while (!done && total < maxBytes) {
-        const chunk = await reader.read();
-        done = chunk.done;
-        if (chunk.value) { total += chunk.value.length; text += dec.decode(chunk.value, { stream: true }); }
-      }
+      try {
+        while (bytes < maxBytes) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          if (chunk.value) {
+            bytes += chunk.value.length;
+            text += dec.decode(chunk.value, { stream: true });
+            if (bytes >= maxBytes) { truncated = true; break; }
+          }
+        }
+      } catch { /* body read error — keep what we have */ }
       await reader.cancel().catch(() => {});
     }
-    return { status: res.status, text: text.slice(0, maxBytes), ms: Date.now() - started };
-  } finally { clearTimeout(timer); }
+    return {
+      ok: true, requestedUrl: url, finalUrl: current, status: res.status, ms: Date.now() - started,
+      bytes, truncated, contentType: res.headers.get("content-type") ?? "", headers, redirects, loop: false,
+      text: text.slice(0, maxBytes),
+    };
+  }
+}
+
+// ---------------------------------------------------------------- parsing
+
+export function decodeEntities(s: string): string {
+  return s
+    .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => { try { return String.fromCodePoint(parseInt(h, 16)); } catch { return " "; } })
+    .replace(/&#(\d+);/g, (_, d: string) => { try { return String.fromCodePoint(parseInt(d, 10)); } catch { return " "; } })
+    .replace(/&nbsp;|&#160;/gi, " ")
+    .replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'").replace(/&mdash;/gi, "\u2014").replace(/&ndash;/gi, "\u2013")
+    .replace(/&hellip;/gi, "\u2026").replace(/&rsquo;/gi, "\u2019").replace(/&lsquo;/gi, "\u2018")
+    .replace(/&ldquo;/gi, "\u201c").replace(/&rdquo;/gi, "\u201d")
+    .replace(/&amp;/gi, "&");
+}
+
+/** read one attribute off a raw tag string, e.g. attrOf('<link rel="canonical">', "rel") */
+function attrOf(tag: string, name: string): string | null {
+  const m = tag.match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, "i"));
+  if (!m) return null;
+  return (m[1] ?? m[2] ?? m[3] ?? "").trim();
+}
+
+export function normUrl(u: string): string {
+  try {
+    const x = new URL(u);
+    x.hash = "";
+    x.hostname = x.hostname.toLowerCase();
+    if (x.port === "80" || x.port === "443") x.port = "";
+    if (x.pathname !== "/") x.pathname = x.pathname.replace(/\/+$/, "") || "/";
+    return x.toString();
+  } catch { return u; }
+}
+
+export interface HeadingInfo { level: number; text: string }
+export interface HreflangLink { lang: string; href: string }
+
+export interface PageData {
+  url: string;
+  requestedUrl: string;
+  redirects: RedirectHop[];
+  redirectCount: number;
+  loop: boolean;
+  status: number;
+  /** fetch ms — a heuristic, not a lab measurement */
+  ms: number;
+  bytes: number;
+  truncated: boolean;
+  contentType: string;
+  title: string;
+  description: string;
+  canonical: string | null;
+  canonicalSelf: boolean | null;
+  noindex: boolean;
+  nofollow: boolean;
+  headerNoindex: boolean;
+  hreflang: HreflangLink[];
+  og: Record<string, string>;
+  twitter: Record<string, string>;
+  headings: HeadingInfo[];
+  h1Count: number;
+  images: number;
+  imagesMissingAlt: number;
+  internalLinks: string[];
+  internalLinkCount: number;
+  externalHosts: string[];
+  jsonLdBlocks: string[];
+  viewport: boolean;
+  icons: { favicon: boolean; appleTouch: boolean; manifest: boolean };
+  wordCount: number;
+  questionHeadings: string[];
+  questionHeadingCount: number;
+  answerFirstParagraphs: number;
+  hasList: boolean;
+  hasTable: boolean;
+  domNodes: number;
+  syncHeadScripts: number;
+  headStylesheets: number;
+  inlineScripts: number;
+  inlineStyles: number;
+  authorByline: boolean;
+  hasTel: boolean;
+  hasMailto: boolean;
+}
+
+function textOf(htmlFragment: string): string {
+  return decodeEntities(htmlFragment.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+}
+
+/** Extract every per-page signal the grader needs from one HTML document. */
+export function extractPage(html: string, f: FetchResult): PageData {
+  const doc = html.replace(/<!--[\s\S]*?-->/g, "");
+  const head = doc.match(/<head[^>]*>([\s\S]*?)<\/head>/i)?.[1] ?? "";
+
+  // ---- metas (whole document — metas legally live in body too)
+  let description = "";
+  let robotsMetaContent = "";
+  let viewport = false;
+  let authorByline = false;
+  const og: Record<string, string> = {};
+  const twitter: Record<string, string> = {};
+  for (const m of doc.matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = m[0];
+    const name = attrOf(tag, "name")?.toLowerCase() ?? null;
+    const property = attrOf(tag, "property")?.toLowerCase() ?? null;
+    const content = attrOf(tag, "content") ?? "";
+    if (name === "description") description = content;
+    else if (name === "robots") robotsMetaContent = content;
+    else if (name === "viewport") viewport = true;
+    else if (name === "author" && content) authorByline = true;
+    else if (name && name.startsWith("twitter:") && Object.keys(twitter).length < 16) twitter[name] = content.slice(0, 200);
+    else if (property && property.startsWith("og:") && Object.keys(og).length < 16) og[property] = content.slice(0, 200);
+  }
+
+  // ---- links: canonical / hreflang / icons / manifest / stylesheets
+  let canonical: string | null = null;
+  const hreflang: HreflangLink[] = [];
+  let favicon = false, appleTouch = false, manifest = false;
+  for (const m of doc.matchAll(/<link\b[^>]*>/gi)) {
+    const tag = m[0];
+    const rel = (attrOf(tag, "rel") ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+    const href = attrOf(tag, "href");
+    if (rel.includes("canonical") && href) canonical = href;
+    else if (rel.includes("alternate")) {
+      const lang = attrOf(tag, "hreflang");
+      if (lang && href && hreflang.length < 15) hreflang.push({ lang, href });
+    }
+    if (rel.includes("apple-touch-icon")) appleTouch = true;
+    else if (rel.some(r => r.includes("icon"))) favicon = true;
+    if (rel.includes("manifest")) manifest = true;
+  }
+
+  // ---- headings (with positions, for the answer-first heuristic)
+  const headings: HeadingInfo[] = [];
+  let h1s = 0;
+  const headingMatches = [...doc.matchAll(/<h([1-4])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi)];
+  let questionHeadings: string[] = [];
+  let questionHeadingCount = 0;
+  let answerFirstParagraphs = 0;
+  for (let i = 0; i < headingMatches.length && headings.length < 60; i++) {
+    const m = headingMatches[i];
+    const level = Number(m[1]);
+    const text = textOf(m[2]);
+    if (!text && headings.length >= 30) continue; // keep outline lean but don't lose count precision below
+    headings.push({ level, text: text.slice(0, 140) });
+    if (level === 1) h1s++;
+    if ((level === 2 || level === 3) && text.endsWith("?")) {
+      questionHeadingCount++;
+      if (questionHeadings.length < 10) questionHeadings.push(text.slice(0, 120));
+      const start = (m.index ?? 0) + m[0].length;
+      const nextStart = headingMatches.slice(i + 1).find(x => (x.index ?? 0) > start)?.index;
+      const section = doc.slice(start, Math.min(start + 6000, nextStart ?? start + 6000));
+      const p = section.match(/<p\b[^>]*>([\s\S]*?)<\/p\s*>/i);
+      if (p) {
+        const len = textOf(p[1]).length;
+        if (len >= 40 && len <= 320) answerFirstParagraphs++;
+      }
+    }
+  }
+
+  // ---- images
+  let images = 0, missingAlt = 0;
+  for (const m of doc.matchAll(/<img\b[^>]*>/gi)) {
+    images++;
+    const alt = attrOf(m[0], "alt");
+    if (alt === null || alt.trim() === "") missingAlt++;
+  }
+
+  // ---- anchors: internal/external links, tel:/mailto:
+  const pageHost = (() => { try { return new URL(f.finalUrl).hostname.toLowerCase(); } catch { return ""; } })();
+  const internalSeen = new Set<string>();
+  const internalLinks: string[] = [];
+  const externalSet = new Set<string>();
+  let hasTel = false, hasMailto = false;
+  for (const m of doc.matchAll(/<a\b[^>]*>/gi)) {
+    const href = attrOf(m[0], "href");
+    if (!href) continue;
+    const trimmed = href.trim();
+    if (/^tel:/i.test(trimmed)) { hasTel = true; continue; }
+    if (/^mailto:/i.test(trimmed)) { hasMailto = true; continue; }
+    if (/^(javascript|data|sms|ftp|file):/i.test(trimmed)) continue;
+    let abs: URL;
+    try { abs = new URL(trimmed, f.finalUrl); } catch { continue; }
+    if (abs.protocol !== "https:" && abs.protocol !== "http:") continue;
+    abs.hash = "";
+    const host = abs.hostname.toLowerCase();
+    if (host === pageHost) {
+      const n = abs.toString();
+      if (!internalSeen.has(n)) { internalSeen.add(n); if (internalLinks.length < 400) internalLinks.push(n); }
+    } else if (externalSet.size < 40) externalSet.add(host);
+  }
+
+  // ---- scripts: JSON-LD blocks, sync head scripts, inline counts
+  const jsonLdBlocks: string[] = [];
+  let inlineScripts = 0, inlineStyles = 0, syncHeadScripts = 0;
+  for (const m of doc.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    const attrs = ` ${m[1]}`;
+    if (/type\s*=\s*["']application\/ld\+json["']/i.test(attrs) && jsonLdBlocks.length < 50) {
+      jsonLdBlocks.push(m[2].trim().slice(0, 200_000));
+      continue;
+    }
+    if (!attrOf(attrs, "src")) inlineScripts++;
+  }
+  for (const m of head.matchAll(/<script\b([^>]*)>/gi)) {
+    const attrs = ` ${m[1]}`;
+    const type = (attrOf(attrs, "type") ?? "").toLowerCase();
+    // render-blocking = classic external script in <head> without async/defer;
+    // inline scripts and inert ld+json blocks are counted separately
+    if (attrOf(attrs, "src") !== null &&
+      attrOf(attrs, "async") === null && attrOf(attrs, "defer") === null &&
+      type !== "module" && !type.includes("ld+json")) syncHeadScripts++;
+  }
+  for (const m of doc.matchAll(/<style\b[^>]*>/gi)) inlineStyles++;
+
+  // ---- stylesheets in <head> (render-blocking)
+  let headStylesheets = 0;
+  for (const m of head.matchAll(/<link\b[^>]*>/gi)) {
+    const tag = m[0];
+    const rel = (attrOf(tag, "rel") ?? "").toLowerCase();
+    if (rel.includes("stylesheet") && !/print/i.test(attrOf(tag, "media") ?? "")) headStylesheets++;
+  }
+
+  // ---- DOM node estimate + list/table presence
+  const stripped = doc.replace(/<(script|style|noscript|svg|template)\b[\s\S]*?<\/\1\s*>/gi, "");
+  const domNodes = stripped.match(/<[a-zA-Z][^>]*>/g)?.length ?? 0;
+  const hasList = /<(ul|ol|dl)\b/i.test(stripped);
+  const hasTable = /<table\b/i.test(stripped);
+
+  // ---- word count (body text only)
+  const bodyOnly = stripped
+    .replace(/<head[\s\S]*?<\/head>/i, " ")
+    .replace(/<[^>]+>/g, " ");
+  const bodyText = decodeEntities(bodyOnly).replace(/\s+/g, " ").trim();
+  const wordCount = bodyText ? bodyText.split(" ").length : 0;
+
+  // ---- robots meta + X-Robots-Tag header
+  const robotsTokens = robotsMetaContent.toLowerCase().split(/[,\s]+/).filter(Boolean);
+  const headerRobots = (f.headers["x-robots-tag"] ?? "").toLowerCase();
+  const canonicalSelf = canonical ? normUrl(canonical) === normUrl(f.finalUrl) : null;
+
+  const title = textOf(doc.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "");
+  const descriptionClean = decodeEntities(description).replace(/\s+/g, " ").trim();
+
+  return {
+    url: f.finalUrl,
+    requestedUrl: f.requestedUrl,
+    redirects: f.redirects.slice(0, 10),
+    redirectCount: f.redirects.length,
+    loop: f.loop,
+    status: f.status,
+    ms: f.ms,
+    bytes: f.bytes,
+    truncated: f.truncated,
+    contentType: f.contentType,
+    title: title.slice(0, 200),
+    description: descriptionClean.slice(0, 400),
+    canonical: canonical ? canonical.slice(0, 300) : null,
+    canonicalSelf,
+    noindex: robotsTokens.includes("noindex") || headerRobots.includes("noindex"),
+    nofollow: robotsTokens.includes("nofollow") || headerRobots.includes("nofollow"),
+    headerNoindex: headerRobots.includes("noindex"),
+    hreflang,
+    og, twitter,
+    headings: headings.slice(0, 40),
+    h1Count: h1s,
+    images,
+    imagesMissingAlt: missingAlt,
+    internalLinks,
+    internalLinkCount: internalSeen.size,
+    externalHosts: [...externalSet].slice(0, 12),
+    jsonLdBlocks,
+    viewport,
+    icons: { favicon, appleTouch, manifest },
+    wordCount,
+    questionHeadings,
+    questionHeadingCount,
+    answerFirstParagraphs,
+    hasList, hasTable,
+    domNodes,
+    syncHeadScripts,
+    headStylesheets,
+    inlineScripts, inlineStyles,
+    authorByline,
+    hasTel, hasMailto,
+  };
 }
