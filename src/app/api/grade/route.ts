@@ -2,11 +2,19 @@ import { NextRequest, NextResponse } from "next/server";
 import { blockPrivateHost } from "@/lib/analyze";
 import { crawlSite } from "@/lib/crawler";
 import { buildReport } from "@/lib/report";
+import { checkRateLimit, clientIp } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 export async function GET(req: NextRequest) {
+  const limit = checkRateLimit(clientIp(req));
+  if (!limit.ok) {
+    return NextResponse.json(
+      { error: "Rate limit exceeded: max 10 grades per 10 minutes. Please retry later." },
+      { status: 429, headers: { "retry-after": String(limit.retryAfterSec) } },
+    );
+  }
   const raw = req.nextUrl.searchParams.get("url")?.trim();
   if (!raw) return NextResponse.json({ error: "Missing ?url=" }, { status: 400 });
   let base: URL;
