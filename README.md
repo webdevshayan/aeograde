@@ -2,17 +2,17 @@
 
 Enterprise-grade AEO + SEO checker. Paste a URL, get a full report: a bounded same-host crawl, a structured-data audit, AI-crawler access rules, performance heuristics and a prioritized fix list — one weighted score with the weights shown.
 
-Answer engines do not rank pages the way search engines do. They read. If your answers are not machine-readable — no FAQPage schema, AI crawlers blocked in robots.txt, question-shaped headings with no direct answer after them — you do not get cited, and you never know it happened. aeograde checks the things that actually move that needle.
+Answer engines do not rank pages the way search engines do. They read. If your answers are not machine-readable — no FAQPage schema, AI crawlers blocked in robots.txt, question-shaped headings with no direct answer after them, you do not get cited, and you never know it happened. aeograde checks the things that actually move that needle.
 
 ## What it checks
 
-**Technical SEO** — robots.txt (existence + explicit AI-crawler rules for GPTBot, ClaudeBot, PerplexityBot, Google-Extended, CCBot, Applebot-Extended, Bytespider — allow vs disallow), sitemap.xml (present, valid XML, URL count, robots.txt reference, index fan-out), llms.txt (presence + size), HTTPS enforcement (http→https redirect probe), redirect chain and loop detection on the entered URL, security headers on the homepage (HSTS, CSP, X-Content-Type-Options, X-Frame-Options / frame-ancestors, Referrer-Policy), duplicate content across crawled pages (title / description / canonical collisions), noindex misuse, URL hygiene (mixed case, underscores, tracking query params, deep paths), canonical coverage, viewport meta.
+**Technical SEO** — robots.txt (existence + explicit AI-crawler rules for GPTBot, ClaudeBot, PerplexityBot, Google-Extended, CCBot, Applebot-Extended, Bytespider, allow vs disallow), sitemap.xml (present, valid XML, URL count, robots.txt reference, index fan-out), llms.txt (presence + size), HTTPS enforcement (http→https redirect probe), redirect chain and loop detection on the entered URL, security headers on the homepage (HSTS, CSP, X-Content-Type-Options, X-Frame-Options / frame-ancestors, Referrer-Policy), duplicate content across crawled pages (title / description / canonical collisions), noindex misuse, URL hygiene (mixed case, underscores, tracking query params, deep paths), canonical coverage, viewport meta.
 
 **AEO Readiness** — FAQPage / QAPage / HowTo / Article schema, llms.txt, AI-crawler access, direct-answer formatting (question-shaped h2/h3 count, answer-first paragraph heuristic: first paragraph after a question heading of 40–320 chars, list/table presence), entity clarity (Organization schema + sameAs count, author bylines, tel:/mailto: links).
 
 **Structured Data** — every JSON-LD block parsed including `@graph` arrays; malformed JSON is reported as its own finding; inventory of @types; per-type required-property validation for common types (Organization, LocalBusiness, MedicalClinic/Dentist, WebSite, WebPage, BreadcrumbList, FAQPage, QAPage, HowTo, Article/BlogPosting, Product, Service, Person) with specific missing-prop evidence (e.g. "FAQPage present but 2 of 5 Questions have no acceptedAnswer", "Organization missing sameAs").
 
-**Performance (measured heuristics — not Lighthouse)** — per-page fetch time, page weight, DOM node estimate (tag count), image count, render-blocking resources (sync `<script>` in head, external stylesheets), inline script/style counts, total crawl bytes.
+**Performance (measured heuristics — not Lighthouse)**, per-page fetch time, page weight, DOM node estimate (tag count), image count, render-blocking resources (sync `<script>` in head, external stylesheets), inline script/style counts, total crawl bytes.
 
 **Content & Snippets** — title length band (30–60), meta description band (120–160), exactly one h1, server-rendered word count (JS-only shells score thin), image alt coverage, OpenGraph + Twitter card tags.
 
