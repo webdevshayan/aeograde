@@ -1,0 +1,22 @@
+# aeograde
+
+aeograde is an enterprise-grade AEO + SEO checker: paste a URL and get a
+full report — a bounded same-host crawl, a structured-data audit, AI-crawler
+access rules, performance heuristics and a prioritized fix list, summarized
+as one weighted score with the weights shown.
+
+It checks the things answer engines actually read: FAQPage/QAPage/HowTo/
+Article schema (every JSON-LD block parsed, including @graph arrays, with
+per-type required-property validation), robots.txt AI-crawler rules
+(GPTBot, ClaudeBot, PerplexityBot, Google-Extended, CCBot and more), the
+presence and validity of sitemap.xml and llms.txt, HTTPS enforcement,
+redirect chains, security headers, title/description bands, heading
+outline, image alt coverage, and OpenGraph/Twitter tags. Nothing entered
+is stored.
+
+Live site: https://aeograde.vercel.app
+
+## Key links
+
+- Checker (home): https://aeograde.vercel.app/
+- Source: https://github.com/webdevshayan/aeograde
