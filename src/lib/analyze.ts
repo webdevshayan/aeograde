@@ -1,21 +1,85 @@
 // aeograde core: fetching + per-page HTML extraction.
 // Hand-rolled on the platform fetch — zero npm dependencies.
+// (node:dns is a builtin, not a dependency: it resolves SSRF targets.)
+import { promises as dns } from "node:dns";
 
 const UA = "aeograde/0.1 (+https://github.com/webdevshayan/aeograde)";
 
-/** Kept from v0.1 — SSRF guard against private/internal hosts. */
+/** Normalize non-standard IPv4 literals (octal/hex/mixed/decimal) to a dotted quad. */
+export function normalizeIpv4Literal(host: string): string | null {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, "");
+  if (h.includes(":")) return null;
+  const fromU32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join(".");
+  const parts = h.split(".");
+  if (parts.length === 1) {
+    let n: number | null = null;
+    if (/^0x[0-9a-f]+$/.test(h)) n = parseInt(h, 16);
+    else if (/^\d+$/.test(h)) n = parseInt(h, 10);
+    if (n === null || Number.isNaN(n) || n > 0xffffffff) return null;
+    return fromU32(n);
+  }
+  if (parts.length > 4) return null;
+  const nums: number[] = [];
+  for (const p of parts) {
+    if (p === "") return null;
+    let n: number;
+    if (/^0x[0-9a-f]+$/.test(p)) n = parseInt(p, 16);
+    else if (/^0[0-7]+$/.test(p)) n = parseInt(p, 8);
+    else if (/^\d+$/.test(p)) n = parseInt(p, 10);
+    else return null;
+    if (Number.isNaN(n) || n > 255) return null;
+    nums.push(n);
+  }
+  while (nums.length < 4) nums.splice(nums.length - 1, 0, 0);
+  return nums.join(".");
+}
+
+/** SSRF guard for a resolved IPv4 address. */
+export function isPrivateIpv4(ip: string): boolean {
+  const m = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false;
+  const [a, b, c] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true; // link-local incl. cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking
+  if (a >= 224) return true; // multicast + reserved
+  if (a === 192 && b === 0 && c === 0) return true;
+  return false;
+}
+
+function isBlockedIp(ip: string): boolean {
+  if (ip.includes(":")) {
+    const v = ip.toLowerCase().replace(/^\[|\]$/g, "");
+    return v === "::1" || v === "::" || v.startsWith("fc") || v.startsWith("fd") || v.startsWith("fe80") || v.startsWith("::ffff:127.");
+  }
+  const norm = normalizeIpv4Literal(ip);
+  return norm !== null && isPrivateIpv4(norm);
+}
+
+/** Kept from v0.1 — SSRF guard against private/internal hosts, now covering
+ *  octal/hex/decimal IPv4 literals as well as plain dotted quads. */
 export function blockPrivateHost(host: string): boolean {
   const h = host.toLowerCase();
   if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".internal") || h.endsWith(".local")) return true;
-  if (/^\[?[0-9a-f:]+\]?$/i.test(h) && (h.includes("::1") || h.startsWith("[::1") || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80"))) return true;
-  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (m) {
-    const [a, b] = [Number(m[1]), Number(m[2])];
-    if (a === 127 || a === 10 || a === 0 || a === 169 || a === 192) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a >= 224) return true;
-  }
+  if (h.endsWith(".local") || h.endsWith(".home.arpa")) return true;
+  const norm = normalizeIpv4Literal(h);
+  if (norm !== null && isPrivateIpv4(norm)) return true;
+  if (h.includes(":")) return isBlockedIp(h);
   return false;
+}
+
+/** Resolve DNS and block when any address is private/link-local. Re-checked
+ *  on every redirect hop because fetchText re-enters this per hop. */
+export async function resolvesToPrivateIp(hostname: string): Promise<boolean> {
+  try {
+    const addrs = await dns.lookup(hostname, { all: true, verbatim: true });
+    return addrs.some((a) => isBlockedIp(a.address));
+  } catch {
+    return false; // unresolvable hosts fail the fetch itself
+  }
 }
 
 export interface RedirectHop { url: string; status: number }
@@ -68,7 +132,7 @@ export async function fetchText(url: string, opts: FetchOptions = {}): Promise<F
     let u: URL;
     try { u = new URL(current); } catch { return base("Invalid URL"); }
     if (u.protocol !== "https:" && u.protocol !== "http:") return base("Unsupported protocol");
-    if (blockPrivateHost(u.hostname)) {
+    if (blockPrivateHost(u.hostname) || (await resolvesToPrivateIp(u.hostname))) {
       const initial = redirects.length === 0;
       return base(initial ? "Private or internal hosts are not graded." : "Redirect to a private or internal host was blocked.");
     }
